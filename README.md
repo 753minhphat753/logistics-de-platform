@@ -2,7 +2,7 @@
 
 A data engineering project that will consolidate order, weather, driver-schedule, and GPS data into a star-schema warehouse to track OTIF, cost, and driver performance.
 
-**Status:** 🚧 In progress — V0 in final review; V1 next
+**Status:** 🚧 In progress — V1 Week 3 (Day 7 complete: Raw Layer & V1 Architecture finalized)
 
 ---
 
@@ -174,14 +174,18 @@ The **raw layer** provides a safety net: if a transformation step has a bug, the
 | Document | Description |
 |----------|-------------|
 | [docs/architecture/v0-requirements.md](docs/architecture/v0-requirements.md) | Full requirements: business problem, stakeholder questions, KPI definitions, data source schemas, functional & non-functional requirements, scope, data model, assumptions, risks |
+| [docs/architecture/v1-design.md](docs/architecture/v1-design.md) | V1 Architecture: Source OLTP schema, Raw landing layer, audit metadata, synthetic data rules, intentional defect catalogue, idempotency foundations |
 | [docs/decisions/001-micro-batch-vs-streaming.md](docs/decisions/001-micro-batch-vs-streaming.md) | ADR-001: Why micro-batch was chosen over true Kafka streaming for GPS ingestion |
-| `docs/decisions/` | Architecture Decision Records (ADRs) |
+| [docs/decisions/002-source-schema-design.md](docs/decisions/002-source-schema-design.md) | ADR-002: Source Schema design for OLTP database (timestamp conventions, constraints, triggers) |
+| [docs/decisions/003-synthetic-data-strategy.md](docs/decisions/003-synthetic-data-strategy.md) | ADR-003: Synthetic data generation strategy and intentional defect injection mechanics |
+| [docs/decisions/004-raw-layer.md](docs/decisions/004-raw-layer.md) | ADR-004: Raw layer unconstrained design, metadata lineage, and Upsert deduplication strategy |
+| [docs/decisions/005-local-environment.md](docs/decisions/005-local-environment.md) | ADR-005: Local development environment configuration with PostgreSQL 15 in Docker |
 
 ---
 
 ## 9. Local setup
 
-**Requirements:** Python 3.11, PostgreSQL (version used by the developer will be confirmed in V1)
+**Requirements:** Python 3.11, Docker (PostgreSQL 15 via `postgres:15-alpine` container)
 
 ```bash
 # 1. Clone the repository
@@ -198,20 +202,30 @@ pip install -r requirements.txt
 
 # 4. Configure environment variables
 copy .env.example .env
-# Edit .env and fill in POSTGRES_HOST, POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD
+# Edit .env and verify POSTGRES_HOST=localhost, POSTGRES_PORT=5432, POSTGRES_DB=logistics, POSTGRES_USER=postgres
 
 # 5. Initialize database schemas & tables
+# 5.1 Initialize database schemas (raw, staging, warehouse, source)
 Get-Content scripts/init_db.sql | docker exec -i logistics-postgres psql -U postgres -d logistics
+
+# 5.2 Create source tables with business constraints and triggers
 Get-Content scripts/sql/02_source_tables.sql | docker exec -i logistics-postgres psql -U postgres -d logistics
 
-# 6. Generate synthetic source data
-# Day 5 (clean baseline):
-python scripts/generate_source_data.py --reset --no-defects
-# Day 6 (with intentional defects for DQ testing):
+# 5.3 Create raw landing tables (unconstrained, with audit metadata)
+Get-Content scripts/sql/03_raw_tables.sql | docker exec -i logistics-postgres psql -U postgres -d logistics
+
+# 6. Generate synthetic source data (100,000 orders with reproducible defect injection)
+# Clean baseline:
+# python scripts/generate_source_data.py --reset --no-defects
+# With intentional defects for Data Quality testing:
 python scripts/generate_source_data.py --reset
 
 # 7. Validate and profile source data
 Get-Content scripts/sql/10_source_profiling.sql | docker exec -i logistics-postgres psql -U postgres -d logistics
+
+# 8. Verify database state
+docker exec -i logistics-postgres psql -U postgres -d logistics -c "\dt source.*" -c "\dt raw.*"
+docker exec -i logistics-postgres psql -U postgres -d logistics -c "SELECT count(*) FROM source.orders;" -c "SELECT count(*) FROM raw.orders;"
 ```
 
 > **Docker setup coming in V8.** The steps above reflect the current development environment for V1.

@@ -1,13 +1,12 @@
 """Generate synthetic data for the source (OLTP) schema.
 
-Day 5 (clean data only):
-    python scripts/generate_source_data.py --reset --no-defects
-Day 6 (with intentional defects):
-    python scripts/generate_source_data.py --reset
+    python scripts/generate_source_data.py --reset               # with intentional defects
+    python scripts/generate_source_data.py --reset --no-defects  # clean data only
 """
 import argparse
 import json
 import logging
+import math
 import random
 import sys
 from datetime import datetime, timedelta
@@ -28,24 +27,27 @@ DAYS = 90
 END = START + timedelta(days=DAYS)
 
 ZONES = [
-    # name, area_km2 (approximate), demand weight, extra late probability
-    ("Quan 1", 7.73, 12, 0.02),
-    ("Quan 3", 4.92, 8, 0.01),
-    ("Quan 5", 4.27, 5, 0.00),
-    ("Quan 7", 35.69, 9, 0.03),
-    ("Quan 10", 5.72, 6, 0.00),
-    ("Binh Thanh", 20.76, 11, 0.02),
-    ("Phu Nhuan", 4.88, 6, 0.00),
-    ("Go Vap", 19.74, 8, 0.03),
-    ("Tan Binh", 22.38, 9, 0.03),
-    ("Thu Duc", 211.56, 10, 0.07),
-    ("Binh Tan", 51.89, 6, 0.06),
-    ("Quan 12", 52.78, 5, 0.06),
+    # name, area_km2 (approximate), demand weight, extra late probability, approximate centroid lat/lon
+    ("Quan 1", 7.73, 12, 0.02, 10.7757, 106.7004),
+    ("Quan 3", 4.92, 8, 0.01, 10.7844, 106.6844),
+    ("Quan 5", 4.27, 5, 0.00, 10.7540, 106.6634),
+    ("Quan 7", 35.69, 9, 0.03, 10.7340, 106.7216),
+    ("Quan 10", 5.72, 6, 0.00, 10.7746, 106.6679),
+    ("Binh Thanh", 20.76, 11, 0.02, 10.8106, 106.7091),
+    ("Phu Nhuan", 4.88, 6, 0.00, 10.7992, 106.6803),
+    ("Go Vap", 19.74, 8, 0.03, 10.8387, 106.6653),
+    ("Tan Binh", 22.38, 9, 0.03, 10.8015, 106.6526),
+    ("Thu Duc", 211.56, 10, 0.07, 10.8494, 106.7537),
+    ("Binh Tan", 51.89, 6, 0.06, 10.7653, 106.6038),
+    ("Quan 12", 52.78, 5, 0.06, 10.8672, 106.6413),
 ]
 
 HOURS = list(range(7, 22))
 HOUR_WEIGHTS = [2, 3, 4, 6, 9, 10, 6, 4, 4, 5, 7, 10, 9, 5, 2]
 PEAK_HOURS = {11, 12, 18, 19}
+
+KM_PER_DEG_LAT = 111.32
+SHORT_DELIVERY_RATE = 0.05  # share of multi-item deliveries with items missing
 
 # Rates are relative to the number of orders (customers for DUPLICATE_CUSTOMER).
 DEFECT_RATES = {
@@ -72,7 +74,10 @@ DEFECT_DESCRIPTIONS = {
 # ---------------------------------------------------------------- reference data
 def make_reference_data(rng, fake, n_drivers, n_customers):
     zones = [
-        {"zone_id": i + 1, "zone_name": z[0], "city": "HCMC", "area_km2": z[1]}
+        {
+            "zone_id": i + 1, "zone_name": z[0], "city": "HCMC", "area_km2": z[1],
+            "centroid_lat": z[4], "centroid_lon": z[5],
+        }
         for i, z in enumerate(ZONES)
     ]
     zone_ids = [z["zone_id"] for z in zones]
@@ -181,6 +186,38 @@ def make_order(order_id, rng, ctx):
     }
 
 
+def offset_point(lat, lon, distance_km, angle):
+    """Move a point by distance_km in the direction of angle (radians)."""
+    return (
+        round(lat + distance_km * math.sin(angle) / KM_PER_DEG_LAT, 6),
+        round(lon + distance_km * math.cos(angle) / (KM_PER_DEG_LAT * math.cos(math.radians(lat))), 6),
+    )
+
+
+def add_items_and_coordinates(orders, zones, rng):
+    """Add item counts and coordinates. Zones are approximated as circles of equal area."""
+    zones_by_id = {z["zone_id"]: z for z in zones}
+    for o in orders:
+        ordered = rng.randint(1, 5)
+        delivered = None
+        if o["status"] == "DELIVERED":
+            is_short = ordered > 1 and rng.random() < SHORT_DELIVERY_RATE
+            delivered = rng.randint(1, ordered - 1) if is_short else ordered
+        o["items_ordered"] = ordered
+        o["items_delivered"] = delivered
+
+        zone = zones_by_id[o["zone_id"]]
+        radius_km = math.sqrt(zone["area_km2"] / math.pi)
+        # sqrt() spreads points evenly over the circle instead of clustering at the centre
+        o["dropoff_lat"], o["dropoff_lon"] = offset_point(
+            zone["centroid_lat"], zone["centroid_lon"],
+            radius_km * math.sqrt(rng.random()), rng.uniform(0, 2 * math.pi),
+        )
+        o["pickup_lat"], o["pickup_lon"] = offset_point(
+            o["dropoff_lat"], o["dropoff_lon"], rng.uniform(0.5, 8.0), rng.uniform(0, 2 * math.pi),
+        )
+
+
 # ---------------------------------------------------------------- defects
 def inject_defects(orders, customers, rng):
     """Corrupt a known number of rows in memory. Each order gets at most one defect."""
@@ -241,15 +278,17 @@ def inject_defects(orders, customers, rng):
 # ---------------------------------------------------------------- loading
 ORDER_COLS = [
     "order_id", "customer_id", "driver_id", "zone_id", "pickup_time", "promised_time",
-    "delivered_time", "status", "delivery_fee", "created_at", "updated_at",
+    "delivered_time", "status", "items_ordered", "items_delivered", "pickup_lat", "pickup_lon",
+    "dropoff_lat", "dropoff_lon", "delivery_fee", "created_at", "updated_at",
 ]
+ZONE_COLS = ["zone_id", "zone_name", "city", "area_km2", "centroid_lat", "centroid_lon"]
 
 
 def load_all(cur, zones, drivers, customers, orders):
     execute_values(
         cur,
-        "INSERT INTO source.zones (zone_id, zone_name, city, area_km2) VALUES %s",
-        [(z["zone_id"], z["zone_name"], z["city"], z["area_km2"]) for z in zones],
+        f"INSERT INTO source.zones ({', '.join(ZONE_COLS)}) VALUES %s",
+        [tuple(z[c] for c in ZONE_COLS) for z in zones],
     )
     execute_values(
         cur,
@@ -291,8 +330,8 @@ def write_answer_key(args, defect_ids):
             for name, ids in defect_ids.items()
         },
     }
-    docs_path = ROOT / "docs" / "data_dictionary" / "injected_defects.json"
-    docs_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    docs_path = ROOT / "docs" / "injected_defects.json"
+    docs_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
     data_dir = ROOT / "data"  # gitignored
     data_dir.mkdir(exist_ok=True)
@@ -318,6 +357,8 @@ def main():
 
     zones, drivers, customers, ctx = make_reference_data(rng, fake, args.drivers, args.customers)
     orders = [make_order(i, rng, ctx) for i in range(1, args.orders + 1)]
+    # Separate generator, so these columns do not shift the random sequence above.
+    add_items_and_coordinates(orders, zones, random.Random(args.seed + 1))
     log.info("Generated %d orders (clean)", len(orders))
 
     defect_ids = {}

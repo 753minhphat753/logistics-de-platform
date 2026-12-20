@@ -1,6 +1,6 @@
 # Requirements
 
-The single source of truth for business questions, KPI definitions and scope. Sources 2–4 and everything after the raw layer are planned, not built. IDs (BQ, KPI, FR, NFR, OQ) are referenced from other documents.
+The single source of truth for business questions, KPI definitions and scope. Version numbers show what is still planned; the [README](../README.md#roadmap) has the current status. IDs (BQ, KPI, FR, NFR, OQ) are referenced from other documents.
 
 ## 1. Business questions
 
@@ -51,21 +51,24 @@ Order statuses:
 | KPI-8 | Late open orders | Open orders where `now > promised_time`, by zone | Orders |
 | KPI-9 | Driver average speed | Mean `speed_kmh` of valid GPS events, by driver and time window | GPS |
 
-Parameters, to be added to the configuration in V3:
+Parameters, set in [config/parameters.py](../config/parameters.py):
 
 | Parameter | Default |
 |---|---|
 | `grace_minutes` | 0 |
 | `cost_per_km` | 4,000 VND |
 | `base_fee` | 10,000 VND |
+| `bad_weather_mm` | 2.5 mm of rain per hour |
 
 The cost model is a simulation, not accounting data. It is separate from `delivery_fee`, which is what the customer pays.
 
 Shared rules:
 
 - An order without `delivered_time` is never counted as late.
+- Deliveries recorded before their pickup are excluded from all KPIs, because their delivery time is wrong.
+- "Bad weather" means at least `bad_weather_mm` of rain in the hour of delivery.
 - Sources keep their own time convention. Staging converts everything to UTC; local time is derived in `dim_time`.
-- Weather joins to a delivery on zone and the hour of `delivered_time`.
+- Weather joins to a delivery on zone and the hour of `delivered_time`. Precipitation is labelled with the end of its hour ([ADR-006](decisions/006-weather-ingestion.md)).
 - Status changes that arrive after the daily load must still be picked up.
 
 ## 3. Data sources
@@ -74,11 +77,9 @@ Shared rules:
 
 Incremental daily load using `updated_at`. Schema: [v1-design.md](v1-design.md). Known errors: [injected_defects.md](injected_defects.md).
 
-### 3.2 Weather API (real) — V2
+### 3.2 Weather API (Open-Meteo, real) — built
 
-- **Fields:** `zone_id`, `observation_time`, `condition`, `temperature_c`, `precipitation_mm`; one request per zone centroid
-- **Risks:** rate limits, missing hours, different timezone, schema changes, downtime
-- **Handling:** keep the raw JSON, request an explicit timezone, flag missing weather instead of reusing old values
+Daily load of hourly `temperature_2m`, `precipitation` and `weather_code` for each zone centroid, in UTC. Coverage, limits and handling: [ADR-006](decisions/006-weather-ingestion.md).
 
 ### 3.3 Driver schedules (CSV, simulated) — V2
 
@@ -135,9 +136,9 @@ Incremental daily load using `updated_at`. Schema: [v1-design.md](v1-design.md).
 | NFR-10 | **Cost:** stay in the cloud free tier; document estimated production cost | V9 |
 | NFR-11 | **Testability:** small testable functions, with tests run in CI | V8 |
 
-## 6. Planned warehouse model
+## 6. Warehouse model
 
-Grain of `fact_delivery`: **one row per completed delivery**.
+Current implementation: [v3-design.md](v3-design.md). Grain of `fact_delivery`: **one row per completed delivery**.
 
 | Table | Content |
 |---|---|
@@ -162,15 +163,10 @@ Grain of `fact_delivery`: **one row per completed delivery**.
 
 | ID | Question | Resolve in |
 |---|---|---|
-| OQ-1 | Does the weather API offer enough hourly history and rate limit for 12 zones? | V2 |
 | OQ-2 | Is the real GPS volume large enough to justify Spark? | V7 |
-| OQ-3 | Should `grace_minutes` be above zero? | V3 |
 | OQ-4 | Late GPS events: drop, reprocess the window, or use a correction table? | V7 |
-| OQ-5 | ETL or ELT for the main transformations? | V3 |
-| OQ-6 | Do open orders belong in the warehouse, or only in a view? | V3 |
 | OQ-7 | dbt tests, Great Expectations or custom quality checks? | V6 |
 | OQ-8 | Which cloud provider fits the free tier best? | V9 |
-| OQ-9 | How should `fact_delivery` handle orders corrected after loading, or with missing weather? | V3 |
 
 ## 9. Risks
 

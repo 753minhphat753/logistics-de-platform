@@ -116,7 +116,7 @@ Verified with the default data, using [raw_orders.sql](../sql/checks/raw_orders.
 
 ## 5. Known limitations
 
-- Only orders are ingested. Zones, drivers and customers are not yet loaded to raw; zones and drivers follow with the dimensions in V3.
+- Customers are not loaded to raw, because no business question needs them. Zones and drivers were added in V3.
 - An order committed more than 15 minutes after its transaction started can be missed.
 - The watermark comes from the raw table. After the source is regenerated, raw must be emptied first (see the [README](../README.md#local-setup)).
 - Hard deletes in the source are not detected by an `updated_at` watermark.

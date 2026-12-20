@@ -2,3 +2,4 @@ psycopg2-binary>=2.9
 python-dotenv>=1.0
 # Pinned: generated names depend on the Faker version
 faker==40.43.0
+requests>=2.31

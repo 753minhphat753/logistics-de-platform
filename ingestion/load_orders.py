@@ -5,20 +5,14 @@
 import logging
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from pathlib import Path
-from uuid import uuid4
-
-from psycopg2.extras import execute_values
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from config.db import get_connection  # noqa: E402
+from ingestion.common import new_batch_id, setup_logging, upsert  # noqa: E402
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-)
 log = logging.getLogger("load_orders")
 
 # Look back slightly before the watermark so transactions that started before
@@ -71,40 +65,17 @@ def extract(conn, watermark):
         return cur.fetchall()
 
 
-def upsert(conn, rows, batch_id):
-    """Upsert extracted rows into raw.orders with batch metadata."""
-    if not rows:
-        return 0
-
-    cols_sql = ", ".join(COLUMNS)
-    update_sql = ", ".join(
-        f"{col} = EXCLUDED.{col}" for col in COLUMNS if col != "order_id"
-    )
-    sql = f"""
-        INSERT INTO raw.orders ({cols_sql}, _batch_id)
-        VALUES %s
-        ON CONFLICT (order_id) DO UPDATE SET
-            {update_sql},
-            _ingested_at = now(),
-            _batch_id = EXCLUDED._batch_id
-    """
-
-    payload = [(*row, batch_id) for row in rows]
-    with conn.cursor() as cur:
-        execute_values(cur, sql, payload, page_size=5000)
-    return len(rows)
-
-
 def main():
+    setup_logging()
     start = time.monotonic()
-    batch_id = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}_{uuid4().hex[:8]}"
+    batch_id = new_batch_id()
 
     conn = get_connection()
     try:
         with conn:
             watermark = get_watermark(conn)
             rows = extract(conn, watermark)
-            written = upsert(conn, rows, batch_id)
+            written = upsert(conn, "raw.orders", ["order_id"], COLUMNS, rows, batch_id)
         duration = time.monotonic() - start
         log.info(
             "batch_id=%s watermark=%s read=%d written=%d duration=%.2fs",

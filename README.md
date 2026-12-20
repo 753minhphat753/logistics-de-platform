@@ -2,7 +2,7 @@
 
 A data engineering project that consolidates order, weather, driver-schedule and GPS data into a star-schema warehouse to track on-time delivery, cost and driver performance for a last-mile delivery company.
 
-**Status:** V1 in progress. The simulated order database, the data generator and the raw table are done. The ingestion pipeline (`source.orders` → `raw.orders`) is next.
+**Status:** V1 complete. Orders are generated in a simulated operational database and loaded incrementally into the raw layer. Next is V2: weather and driver schedules.
 
 ## Business problem
 
@@ -19,7 +19,7 @@ Delivery data is scattered across an order database, exported driver schedules a
 
 | Source | Format | Load frequency | Origin | Status |
 |---|---|---|---|---|
-| Order database | PostgreSQL tables | Daily, incremental | Simulated | Generator done |
+| Order database | PostgreSQL tables | Daily, incremental | Simulated | Built |
 | Weather API (Open-Meteo or similar) | JSON over REST | Hourly | Real public API | V2 |
 | Driver schedules | CSV | Per day or shift | Simulated | V2 |
 | Driver GPS events | JSON / CSV files | Micro-batch, 5–15 min | Simulated | V7 |
@@ -51,8 +51,8 @@ All layers are schemas in a single PostgreSQL database.
 | Version | Scope | Status |
 |---|---|---|
 | V0 | Requirements, KPI definitions, architecture | Done |
-| V1 | Order database and generator; incremental ingestion to raw | In progress |
-| V2 | Weather and driver-schedule ingestion; warehouse ERD | Planned |
+| V1 | Order database and generator; incremental ingestion to raw | Done |
+| V2 | Weather and driver-schedule ingestion; warehouse ERD | Next |
 | V3 | Staging, initial warehouse, delivery metrics, SQL views | Planned |
 | V4 | Full dimensional model with SCD Type 2 drivers | Planned |
 | V5 | Airflow orchestration, retries, alerts | Planned |
@@ -67,8 +67,9 @@ All layers are schemas in a single PostgreSQL database.
 config/db.py                      Database connection, configured by .env
 scripts/check_connection.py       Checks the connection and schemas
 scripts/generate_source_data.py   Generates the simulated order database
+ingestion/load_orders.py         Loads new and changed orders into raw
 sql/00-02_*.sql                   Schemas and tables, run in order
-sql/checks/                       Constraint test and data profiling
+sql/checks/                       Constraint test, data profiling, raw-vs-source comparison
 docs/                             Requirements, design and decisions
 ```
 
@@ -97,9 +98,19 @@ python scripts/check_connection.py
 # 5. Source data: 100,000 orders with known defects (add --no-defects for clean data)
 python scripts/generate_source_data.py --reset
 
-# 6. Checks
+# 6. Load new and changed orders into raw; safe to run repeatedly
+python ingestion/load_orders.py
+
+# 7. Checks
 Get-Content sql/checks/source_constraints.sql | docker exec -i logistics-postgres psql -U postgres -d logistics
 Get-Content sql/checks/source_profiling.sql | docker exec -i logistics-postgres psql -U postgres -d logistics
+Get-Content sql/checks/raw_orders.sql | docker exec -i logistics-postgres psql -U postgres -d logistics
+```
+
+After regenerating the source data, empty the raw table before loading again. Otherwise the old watermark makes the pipeline skip the new data without an error:
+
+```powershell
+docker exec logistics-postgres psql -U postgres -d logistics -c "TRUNCATE raw.orders"
 ```
 
 The table scripts use `CREATE TABLE IF NOT EXISTS`, so they do not change tables that already exist. After a schema change, drop and recreate them. This deletes the data in both schemas:
@@ -108,7 +119,7 @@ The table scripts use `CREATE TABLE IF NOT EXISTS`, so they do not change tables
 docker exec logistics-postgres psql -U postgres -d logistics -c "DROP SCHEMA source, raw CASCADE"
 ```
 
-Then repeat steps 4–6.
+Then repeat steps 4–7.
 
 ## Documentation
 

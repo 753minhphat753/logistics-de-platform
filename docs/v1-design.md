@@ -5,7 +5,7 @@
 | Simulated order database (`source` schema) | Done |
 | Data generator with known defects | Done |
 | Landing table `raw.orders` | Done |
-| Ingestion pipeline | Not started |
+| Incremental ingestion | Done |
 
 ## 1. Source model
 
@@ -87,24 +87,38 @@ Seven kinds of defects are then injected: see [injected_defects.md](injected_def
 
 See [02_raw_tables.sql](../sql/02_raw_tables.sql) and [ADR-004](decisions/004-raw-layer.md).
 
-## 4. Ingestion (next step)
+## 4. Ingestion
 
 ```mermaid
 flowchart LR
-    S["source.orders"] -->|"updated_at >= watermark - overlap"| P["Ingestion<br/>adds load metadata"]
+    S["source.orders"] -->|"updated_at >= watermark - 15 min"| P["load_orders.py<br/>adds load metadata"]
     P -->|"upsert on order_id"| R["raw.orders"]
 ```
 
-1. Read the watermark: the highest `updated_at` already loaded.
-2. Extract rows from slightly before it (for example 15 minutes), so rows committed during the previous run are not missed.
-3. Upsert on `order_id`. Reprocessed rows are overwritten, not duplicated.
-4. Log rows read, rows written and duration.
+[load_orders.py](../ingestion/load_orders.py) does the following in a single transaction:
 
-V1 is complete when running the load twice leaves the business columns and row count of `raw.orders` unchanged, and a row updated in the source is picked up by the next run.
+1. Read the watermark: the highest `updated_at` in `raw.orders`. If the table is empty, load everything.
+2. Extract rows from 15 minutes before the watermark. `updated_at` is set when a transaction starts, so an order committed late can carry a timestamp older than the watermark.
+3. Upsert on `order_id`. Reprocessed rows are overwritten, not duplicated.
+4. Log the batch id, watermark, rows read, rows written and duration.
+
+If a run fails, nothing is written and the watermark does not move. Running it again is the recovery.
+
+Verified with the default data, using [raw_orders.sql](../sql/checks/raw_orders.sql) to compare both tables:
+
+| Scenario | Result |
+|---|---|
+| First load | 100,000 rows in about 8 seconds (NFR-5 target: 15 minutes) |
+| Run again without changes | 3 rows reprocessed from the overlap; business data and row count unchanged |
+| One order updated, one created | Both picked up by the next run |
+| Failure while writing the first load | Raw stays empty; the next run loads everything |
+| Order committed after a newer one was already loaded | Picked up by the next run because of the overlap |
 
 ## 5. Known limitations
 
 - Only orders are ingested. Zones, drivers and customers are not yet loaded to raw; zones and drivers follow with the dimensions in V3.
+- An order committed more than 15 minutes after its transaction started can be missed.
+- The watermark comes from the raw table. After the source is regenerated, raw must be emptied first (see the [README](../README.md#local-setup)).
 - Hard deletes in the source are not detected by an `updated_at` watermark.
 - Raw keeps only the latest version of each order.
 - The generator produces one fixed snapshot, not a continuing daily feed. Incremental loads are tested by updating source rows.

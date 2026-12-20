@@ -33,10 +33,91 @@
       "rate": 0.03,
       "count": 3000
     },
+    "DRIVER_NOT_SCHEDULED": {
+      "description": "driver has no shift when the order is created",
+      "rate": 0.005,
+      "count": 500
+    },
     "DUPLICATE_CUSTOMER": {
       "description": "customer shares phone and name with another customer id",
       "rate": 0.01,
       "count": 200
+    }
+  },
+  "schedule_file_defects": {
+    "MISSING_FILE": {
+      "description": "no file was exported for the day",
+      "days": [
+        "2026-09-10",
+        "2026-09-26"
+      ]
+    },
+    "BROKEN_FILE": {
+      "description": "file lacks a required column or is cut off",
+      "days": [
+        "2026-08-26",
+        "2026-08-29"
+      ]
+    },
+    "RENAMED_COLUMNS": {
+      "description": "file uses different column names",
+      "days": [
+        "2026-08-09",
+        "2026-08-10",
+        "2026-08-17",
+        "2026-08-18",
+        "2026-09-19",
+        "2026-09-20"
+      ]
+    },
+    "OTHER_DATE_FORMAT": {
+      "description": "dates as DD/MM/YYYY and times as HH:MM AM/PM",
+      "days": [
+        "2026-07-03",
+        "2026-07-09",
+        "2026-07-13",
+        "2026-07-29",
+        "2026-08-05",
+        "2026-08-20",
+        "2026-09-11",
+        "2026-09-14",
+        "2026-09-15"
+      ]
+    },
+    "DUPLICATE_ROWS": {
+      "description": "three rows appear twice",
+      "days": [
+        "2026-07-04",
+        "2026-07-23",
+        "2026-07-31",
+        "2026-08-06",
+        "2026-08-21",
+        "2026-09-08",
+        "2026-09-12",
+        "2026-09-25"
+      ]
+    },
+    "DRIVER_IN_TWO_ZONES": {
+      "description": "one driver is assigned to two zones in the same shift",
+      "days": [
+        "2026-07-01",
+        "2026-07-07",
+        "2026-07-24",
+        "2026-07-28",
+        "2026-08-04",
+        "2026-08-12",
+        "2026-08-13",
+        "2026-08-31",
+        "2026-09-22",
+        "2026-09-24"
+      ]
+    },
+    "REPEATED_EXPORT": {
+      "description": "the same content is exported again under another name",
+      "days": [
+        "2026-08-03",
+        "2026-09-06"
+      ]
     }
   }
 }

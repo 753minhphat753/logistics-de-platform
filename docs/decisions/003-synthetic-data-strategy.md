@@ -27,5 +27,5 @@ Patterns are listed in [v1-design.md](../v1-design.md), defects in [injected_def
 ## Known limitations
 
 - Orders are spread evenly over customers and weekdays.
-- Delays do not depend on weather, distance or driver. Until that changes, BQ-OPS-4 and BQ-MGT-4 will show no real effect; revisit in V2.
+- Delays do not depend on weather, distance or driver. Until that changes, BQ-OPS-4 and BQ-MGT-4 will show no real effect.
 - Duplicate orders and `items_delivered > items_ordered` are not injected.

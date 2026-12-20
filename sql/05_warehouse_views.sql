@@ -113,3 +113,38 @@ JOIN warehouse.dim_zone z USING (zone_id)
 CROSS JOIN (SELECT MAX(updated_at) AS as_of FROM staging.orders) n
 WHERE o.status IN ('CREATED', 'ASSIGNED', 'PICKED_UP', 'IN_TRANSIT')
 GROUP BY z.zone_id, z.zone_name, n.as_of;
+
+-- KPI-7: orders per on-shift driver, by zone and shift (BQ-OPS-3). Cancelled orders
+-- are no work for a driver and are left out. A driver listed in several zones at once
+-- counts as a fraction in each. Days without a schedule file do not appear.
+CREATE OR REPLACE VIEW warehouse.v_zone_load AS
+WITH shifts AS (
+    SELECT DISTINCT shift_date, shift_start, shift_end FROM staging.driver_schedule
+), staffing AS (
+    SELECT shift_start, zone_id, SUM(1.0 / zones_in_shift) AS drivers
+    FROM staging.driver_schedule GROUP BY shift_start, zone_id
+), demand AS (
+    SELECT s.shift_start, o.zone_id, COUNT(*) AS orders
+    FROM staging.orders o
+    JOIN shifts s
+      ON s.shift_date = (o.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+     AND o.created_at >= s.shift_start AND o.created_at < s.shift_end
+    WHERE o.status <> 'CANCELLED'
+    GROUP BY s.shift_start, o.zone_id
+), zone_shifts AS (
+    SELECT s.shift_date, s.shift_start, z.zone_id, z.zone_name,
+           COALESCE(d.orders, 0) AS orders,
+           COALESCE(st.drivers, 0) AS drivers
+    FROM shifts s
+    CROSS JOIN warehouse.dim_zone z
+    LEFT JOIN demand d USING (shift_start, zone_id)
+    LEFT JOIN staffing st USING (shift_start, zone_id)
+)
+SELECT shift_date AS date,
+       (shift_start AT TIME ZONE 'Asia/Ho_Chi_Minh')::time AS shift_start,
+       zone_id, zone_name, orders,
+       ROUND(drivers, 2) AS drivers,
+       ROUND(orders / NULLIF(drivers, 0), 2) AS orders_per_driver,  -- NULL: nobody on shift
+       ROUND(SUM(orders) OVER zone / NULLIF(SUM(drivers) OVER zone, 0), 2) AS zone_normal_orders_per_driver
+FROM zone_shifts
+WINDOW zone AS (PARTITION BY zone_id, (shift_start AT TIME ZONE 'Asia/Ho_Chi_Minh')::time);

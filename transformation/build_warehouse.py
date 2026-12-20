@@ -23,6 +23,7 @@ TABLES = (
     "raw.orders",
     "staging.orders",
     "staging.weather",
+    "staging.driver_schedule",
     "warehouse.dim_zone",
     "warehouse.dim_driver",
     "warehouse.dim_time",
@@ -45,7 +46,7 @@ def main():
 
             for table in TABLES:
                 cur.execute(f"SELECT COUNT(*) FROM {table}")
-                log.info("%-24s rows=%d", table, cur.fetchone()[0])
+                log.info("%-25s rows=%d", table, cur.fetchone()[0])
     finally:
         conn.close()
 

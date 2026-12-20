@@ -47,7 +47,7 @@ Order statuses:
 | KPI-4 | Cost per delivery | Sum of `distance_km * cost_per_km + base_fee` / completed deliveries | Orders, parameters |
 | KPI-5 | Distance per delivery | Haversine distance between pickup and drop-off; underestimates road distance | Orders |
 | KPI-6 | Driver productivity | Completed deliveries per driver per day, and on-time rate per driver | Orders, schedules |
-| KPI-7 | Zone load | Orders per on-shift driver, by zone and time window | Orders, schedules |
+| KPI-7 | Zone load | Orders created during a shift, except cancelled ones, per driver on that shift, by zone | Orders, schedules |
 | KPI-8 | Late open orders | Open orders where `now > promised_time`, by zone | Orders |
 | KPI-9 | Driver average speed | Mean `speed_kmh` of valid GPS events, by driver and time window | GPS |
 
@@ -81,11 +81,9 @@ Incremental daily load using `updated_at`. Schema: [v1-design.md](v1-design.md).
 
 Daily load of hourly `temperature_2m`, `precipitation` and `weather_code` for each zone centroid, in UTC. Coverage, limits and handling: [ADR-006](decisions/006-weather-ingestion.md).
 
-### 3.3 Driver schedules (CSV, simulated) — V2
+### 3.3 Driver schedules (CSV, simulated) — built
 
-- **Columns:** `driver_id`, `driver_name`, `hire_date`, `shift_date`, `shift_start`, `shift_end`, `assigned_zone`
-- **Defects to inject:** mixed date formats, renamed columns, duplicate rows, missing files, a driver in two zones in one shift, orders whose driver is not in the schedule
-- **Handling:** validate the schema before loading, track processed files, quarantine bad files
+One file per day with `driver_id`, `driver_name`, `hire_date`, `shift_date`, `shift_start`, `shift_end` and `assigned_zone`. Known errors: [injected_defects.md](injected_defects.md). Handling: [ADR-008](decisions/008-schedule-ingestion.md).
 
 ### 3.4 GPS events (files, simulated) — V7
 

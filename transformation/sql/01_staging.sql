@@ -1,6 +1,6 @@
 -- raw -> staging
 
-TRUNCATE staging.orders, staging.weather;
+TRUNCATE staging.orders, staging.weather, staging.driver_schedule;
 
 -- Source timestamps are naive Vietnam local time.
 INSERT INTO staging.orders
@@ -42,6 +42,50 @@ INSERT INTO staging.weather
 SELECT cur.zone_id, cur.label, cur.temperature_c, nxt.precipitation_mm, nxt.weather_code
 FROM hourly cur
 JOIN hourly nxt ON nxt.zone_id = cur.zone_id AND nxt.label = cur.label + interval '1 hour';
+
+-- Files differ in column names and in date format (both were validated on loading).
+-- If a day was exported more than once, the file loaded last counts.
+WITH named AS (
+    SELECT file_id,
+           COALESCE(payload ->> 'driver_id',     payload ->> 'DriverID')::int AS driver_id,
+           COALESCE(payload ->> 'shift_date',    payload ->> 'Date')  AS shift_date,
+           COALESCE(payload ->> 'shift_start',   payload ->> 'Start')::time AS start_time,
+           COALESCE(payload ->> 'shift_end',     payload ->> 'End')::time   AS end_time,
+           COALESCE(payload ->> 'assigned_zone', payload ->> 'Zone')  AS zone_name
+    FROM raw.driver_schedule
+), typed AS (
+    SELECT file_id, driver_id, start_time, end_time, zone_name,
+           to_date(shift_date, CASE WHEN shift_date LIKE '__/__/____' THEN 'DD/MM/YYYY' ELSE 'YYYY-MM-DD' END) AS shift_date
+    FROM named
+), latest AS (
+    SELECT *, MAX(file_id) OVER (PARTITION BY shift_date) AS latest_file_id
+    FROM typed
+), distinct_rows AS (
+    SELECT DISTINCT driver_id, shift_date, start_time, end_time, zone_name
+    FROM latest
+    WHERE file_id = latest_file_id
+)
+INSERT INTO staging.driver_schedule
+SELECT s.driver_id, s.shift_date,
+       (s.shift_date + s.start_time) AT TIME ZONE 'Asia/Ho_Chi_Minh',
+       (s.shift_date + s.end_time)   AT TIME ZONE 'Asia/Ho_Chi_Minh',
+       s.zone_name, z.zone_id,
+       COUNT(*) OVER (PARTITION BY s.driver_id, s.shift_date, s.start_time)
+FROM distinct_rows s
+LEFT JOIN raw.zones z USING (zone_name);
+
+ANALYZE staging.driver_schedule;
+
+-- Only for days that have a schedule; otherwise nothing can be said.
+UPDATE staging.orders o
+SET quality_issues = array_append(quality_issues, 'DRIVER_NOT_SCHEDULED')
+WHERE driver_id IS NOT NULL
+  AND (created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date IN (SELECT shift_date FROM staging.driver_schedule)
+  AND NOT EXISTS (
+      SELECT 1 FROM staging.driver_schedule s
+      WHERE s.driver_id = o.driver_id
+        AND s.shift_date = (o.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+        AND o.created_at >= s.shift_start AND o.created_at < s.shift_end);
 
 ANALYZE staging.orders;
 ANALYZE staging.weather;

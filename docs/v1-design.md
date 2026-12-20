@@ -62,18 +62,18 @@ Constraints, indexes and the `updated_at` trigger are defined in [01_source_tabl
 
 ## 2. Generated data
 
-[generate_source_data.py](../scripts/generate_source_data.py) creates 12 zones, 80 drivers, 20,000 customers and 100,000 orders from 2026-07-01 to 2026-09-28. The same seed always gives the same data. Built-in patterns:
+[generate_source_data.py](../scripts/generate_source_data.py) creates 12 zones, 80 drivers, 20,000 customers and 100,000 orders from 2026-07-01 to 2026-09-28, plus the matching driver schedules ([ADR-008](decisions/008-schedule-ingestion.md)). The same seed always gives the same data. Built-in patterns:
 
 | Pattern | Behaviour |
 |---|---|
 | Peak hours | Orders created at 11:00–12:59 and 18:00–19:59 are 8 points more likely to be late |
 | Zones | Thu Duc, Binh Tan and Quan 12 are 6–7 points more likely to be late; small central zones 0–2 |
-| Drivers | About 90% of orders go to a driver of the same zone |
+| Drivers | Orders go to a driver on shift, in about 90% of cases from the same zone |
 | In-flight orders | About 40% of orders from the last day are still open |
 | Incomplete deliveries | About 4% of delivered orders are missing items |
 | Distance | Pickup is 0.5–8 km from drop-off; drop-off falls in a circle with the zone's area |
 
-Seven kinds of defects are then injected: see [injected_defects.md](injected_defects.md).
+Eight kinds of defects are then injected into orders and customers, and seven into the schedule files: see [injected_defects.md](injected_defects.md).
 
 ## 3. Raw table
 

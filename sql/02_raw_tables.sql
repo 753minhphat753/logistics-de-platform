@@ -73,3 +73,24 @@ CREATE TABLE IF NOT EXISTS raw.drivers (
     _batch_id        TEXT NOT NULL,
     _source_system   TEXT NOT NULL DEFAULT 'orders_db'
 );
+
+-- Driver schedules: every file seen, and the rows of the accepted ones as JSON
+-- with the column names of the file. A file is identified by its content.
+
+CREATE TABLE IF NOT EXISTS raw.schedule_files (
+    file_id          SERIAL PRIMARY KEY,
+    file_name        TEXT NOT NULL,
+    checksum         TEXT NOT NULL UNIQUE,  -- SHA-256
+    status           TEXT NOT NULL CHECK (status IN ('LOADED', 'QUARANTINED')),
+    reason           TEXT,                  -- why it was quarantined
+    _ingested_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    _batch_id        TEXT NOT NULL,
+    _source_system   TEXT NOT NULL DEFAULT 'schedule_csv'
+);
+
+CREATE TABLE IF NOT EXISTS raw.driver_schedule (
+    file_id          INT NOT NULL REFERENCES raw.schedule_files(file_id) ON DELETE CASCADE,
+    line_number      INT NOT NULL,
+    payload          JSONB NOT NULL,
+    PRIMARY KEY (file_id, line_number)
+);

@@ -31,3 +31,15 @@ CREATE TABLE IF NOT EXISTS staging.weather (
     weather_code      INT,  -- WMO code
     PRIMARY KEY (zone_id, hour_start)
 );
+
+-- One row per driver, shift and zone
+CREATE TABLE IF NOT EXISTS staging.driver_schedule (
+    driver_id       INT NOT NULL,
+    shift_date      DATE NOT NULL,  -- Vietnam local date
+    shift_start     TIMESTAMPTZ NOT NULL,
+    shift_end       TIMESTAMPTZ NOT NULL,
+    zone_name       TEXT NOT NULL,
+    zone_id         INT,            -- NULL if the zone name is unknown
+    zones_in_shift  INT NOT NULL,   -- more than 1: the file puts the driver in several zones at once
+    PRIMARY KEY (driver_id, shift_start, zone_name)
+);

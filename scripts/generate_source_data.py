@@ -1,4 +1,4 @@
-"""Generate synthetic data for the source (OLTP) schema.
+"""Generate the order database (source schema) and the driver schedule files.
 
     python scripts/generate_source_data.py --reset               # with intentional defects
     python scripts/generate_source_data.py --reset --no-defects  # clean data only
@@ -18,8 +18,14 @@ from psycopg2.extras import execute_values
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from config.db import get_connection  # noqa: E402
+from scripts.driver_schedules import (  # noqa: E402
+    CORE_DRIVERS_PER_ZONE, FILE_DEFECTS, UNUSABLE, make_files, make_schedule, plan_file_defects, shift_at,
+)
 
 log = logging.getLogger("generator")
+
+DATA_DIR = ROOT / "data"  # gitignored
+SCHEDULE_DIR = DATA_DIR / "schedules"
 
 # All timestamps are Vietnam local time (UTC+7), naive.
 START = datetime(2026, 7, 1)
@@ -57,6 +63,7 @@ DEFECT_RATES = {
     "DRIVER_MISSING": 0.01,
     "FEE_MISSING": 0.02,
     "LATE_UPDATED": 0.03,
+    "DRIVER_NOT_SCHEDULED": 0.005,
     "DUPLICATE_CUSTOMER": 0.01,
 }
 
@@ -67,6 +74,7 @@ DEFECT_DESCRIPTIONS = {
     "DRIVER_MISSING": "status = DELIVERED but driver_id is NULL",
     "FEE_MISSING": "delivery_fee is NULL",
     "LATE_UPDATED": "updated_at is 1-5 days after delivered_time (late update)",
+    "DRIVER_NOT_SCHEDULED": "driver has no shift when the order is created",
     "DUPLICATE_CUSTOMER": "customer shares phone and name with another customer id",
 }
 
@@ -83,14 +91,19 @@ def make_reference_data(rng, fake, n_drivers, n_customers):
     zone_ids = [z["zone_id"] for z in zones]
     zone_weights = [z[2] for z in ZONES]
 
+    # The first drivers are spread evenly, so that every zone has a core team.
+    core_ids = set(range(1, CORE_DRIVERS_PER_ZONE * len(zones) + 1))
     drivers = []
     for i in range(1, n_drivers + 1):
+        is_core = i in core_ids
         drivers.append({
             "driver_id": i,
             "driver_name": fake.name(),
             "hire_date": (datetime(2023, 1, 1) + timedelta(days=rng.randint(0, 1250))).date(),
-            "current_zone_id": rng.choices(zone_ids, weights=zone_weights)[0],
-            "is_active": rng.random() < 0.9,
+            "current_zone_id": (
+                zone_ids[(i - 1) % len(zone_ids)] if is_core else rng.choices(zone_ids, weights=zone_weights)[0]
+            ),
+            "is_active": is_core or rng.random() < 0.75,
         })
 
     phones = set()
@@ -109,17 +122,14 @@ def make_reference_data(rng, fake, n_drivers, n_customers):
             + timedelta(days=rng.randint(0, 545), seconds=rng.randint(0, 86399)),
         })
 
-    active = [d for d in drivers if d["is_active"]]
-    drivers_by_zone = {}
-    for d in active:
-        drivers_by_zone.setdefault(d["current_zone_id"], []).append(d["driver_id"])
+    schedule = make_schedule(drivers, core_ids, zone_ids, START.date(), DAYS, rng)
 
     ctx = {
         "zone_ids": zone_ids,
         "zone_weights": zone_weights,
         "late_bonus": {i + 1: z[3] for i, z in enumerate(ZONES)},
-        "drivers_by_zone": drivers_by_zone,
-        "active_driver_ids": [d["driver_id"] for d in active],
+        "schedule": schedule,
+        "active_driver_ids": [d["driver_id"] for d in drivers if d["is_active"]],
         "n_customers": n_customers,
     }
     return zones, drivers, customers, ctx
@@ -140,10 +150,10 @@ def make_order(order_id, rng, ctx):
     in_flight = created >= END - timedelta(days=1) and rng.random() < 0.4
 
     def pick_driver():
-        local = ctx["drivers_by_zone"].get(zone_id)
-        if local and rng.random() < 0.9:
-            return rng.choice(local)
-        return rng.choice(ctx["active_driver_ids"])
+        on_shift = ctx["schedule"][created.date(), shift_at(created)]
+        if rng.random() < 0.9:
+            return rng.choice([d for d, zone in on_shift.items() if zone == zone_id])
+        return rng.choice(list(on_shift))
 
     if in_flight:
         # Legitimate NULLs: these orders are still being processed.
@@ -219,7 +229,7 @@ def add_items_and_coordinates(orders, zones, rng):
 
 
 # ---------------------------------------------------------------- defects
-def inject_defects(orders, customers, rng):
+def inject_defects(orders, customers, ctx, days_without_schedule, rng):
     """Corrupt a known number of rows in memory. Each order gets at most one defect."""
     n = len(orders)
     used = set()
@@ -262,6 +272,15 @@ def inject_defects(orders, customers, rng):
         o["updated_at"] = o["delivered_time"] + timedelta(
             days=rng.randint(1, 5), minutes=rng.randint(1, 1439)
         )
+
+    # Not on days without a usable schedule file, where the defect could not be detected.
+    with_schedule = [
+        o for o in orders
+        if o["driver_id"] is not None and o["created_at"].date() not in days_without_schedule
+    ]
+    for o in pick("DRIVER_NOT_SCHEDULED", with_schedule, count("DRIVER_NOT_SCHEDULED")):
+        on_shift = ctx["schedule"][o["created_at"].date(), shift_at(o["created_at"])]
+        o["driver_id"] = rng.choice([d for d in ctx["active_driver_ids"] if d not in on_shift])
 
     # Duplicate customers: same phone and name, different customer_id.
     k = round(DEFECT_RATES["DUPLICATE_CUSTOMER"] * len(customers))
@@ -316,7 +335,16 @@ def load_all(cur, zones, drivers, customers, orders):
         )
 
 
-def write_answer_key(args, defect_ids):
+def write_schedule_files(files):
+    SCHEDULE_DIR.mkdir(parents=True, exist_ok=True)
+    for old in SCHEDULE_DIR.glob("schedule_*.csv"):
+        old.unlink()
+    for name, text in files.items():
+        (SCHEDULE_DIR / name).write_text(text, encoding="utf-8", newline="\n")
+    log.info("Wrote %d schedule files to %s", len(files), SCHEDULE_DIR)
+
+
+def write_answer_key(args, defect_ids, file_defects):
     summary = {
         "seed": args.seed,
         "n_orders": args.orders,
@@ -329,13 +357,19 @@ def write_answer_key(args, defect_ids):
             }
             for name, ids in defect_ids.items()
         },
+        "schedule_file_defects": {
+            name: {
+                "description": FILE_DEFECTS[name][1],
+                "days": [day.isoformat() for day in days],
+            }
+            for name, days in file_defects.items()
+        },
     }
     docs_path = ROOT / "docs" / "injected_defects.json"
     docs_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
-    data_dir = ROOT / "data"  # gitignored
-    data_dir.mkdir(exist_ok=True)
-    (data_dir / "defect_ids.json").write_text(json.dumps(defect_ids), encoding="utf-8")
+    DATA_DIR.mkdir(exist_ok=True)
+    (DATA_DIR / "defect_ids.json").write_text(json.dumps(defect_ids), encoding="utf-8")
     log.info("Answer key written: %s", docs_path)
 
 
@@ -348,6 +382,9 @@ def main():
     parser.add_argument("--reset", action="store_true", help="truncate source tables first")
     parser.add_argument("--no-defects", action="store_true", help="generate clean data only")
     args = parser.parse_args()
+    min_drivers = CORE_DRIVERS_PER_ZONE * len(ZONES)
+    if args.drivers < min_drivers:
+        parser.error(f"--drivers must be at least {min_drivers} to staff every zone")
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -361,11 +398,15 @@ def main():
     add_items_and_coordinates(orders, zones, random.Random(args.seed + 1))
     log.info("Generated %d orders (clean)", len(orders))
 
-    defect_ids = {}
+    defect_ids, file_defects = {}, {}
     if not args.no_defects:
-        defect_ids = inject_defects(orders, customers, rng)
+        file_defects = plan_file_defects([START.date() + timedelta(days=i) for i in range(DAYS)], rng)
+        days_without_schedule = {day for name in UNUSABLE for day in file_defects[name]}
+        defect_ids = inject_defects(orders, customers, ctx, days_without_schedule, rng)
         for name, ids in defect_ids.items():
             log.info("Injected %-26s %d", name, len(ids))
+
+    schedule_files = make_files(ctx["schedule"], drivers, zones, file_defects, rng)
 
     conn = get_connection()
     try:
@@ -389,8 +430,9 @@ def main():
     finally:
         conn.close()
 
+    write_schedule_files(schedule_files)
     if defect_ids:
-        write_answer_key(args, defect_ids)
+        write_answer_key(args, defect_ids, file_defects)
 
 
 if __name__ == "__main__":

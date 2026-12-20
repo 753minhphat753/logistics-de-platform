@@ -28,4 +28,4 @@ Updated 2026-12-19: added item counts (needed for OTIF), order coordinates (dist
 ## Consequences
 
 - Orders always reference existing customers, zones and drivers.
-- Orders with an unknown driver cannot be simulated here. That defect is introduced with the schedule files in V2.
+- Orders with an unknown driver cannot be simulated. Instead, some orders have a driver who was not on shift ([ADR-008](008-schedule-ingestion.md)).

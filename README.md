@@ -2,7 +2,7 @@
 
 A data engineering project that consolidates order, weather, driver-schedule and GPS data into a star-schema warehouse to track on-time delivery, cost and driver performance for a last-mile delivery company.
 
-**Status:** Simulated orders and real weather data flow from the raw layer through staging into a star schema with KPI views. Driver schedules (V2) are next; the zone-load KPI depends on them.
+**Status:** V1–V3 complete. Simulated orders and driver schedules and real weather data flow from the raw layer through staging into a star schema with KPI views. Next is V4: driver history.
 
 ## Business problem
 
@@ -21,7 +21,7 @@ Delivery data is scattered across an order database, exported driver schedules a
 |---|---|---|---|---|
 | Order database | PostgreSQL tables | Daily, incremental | Simulated | Built |
 | Weather API ([Open-Meteo](https://open-meteo.com/)) | JSON over REST | Daily, hourly values | Real public API | Built |
-| Driver schedules | CSV | Per day or shift | Simulated | V2 |
+| Driver schedules | CSV, one file per day | Daily | Simulated | Built |
 | Driver GPS events | JSON / CSV files | Micro-batch, 5–15 min | Simulated | V7 |
 
 Simulated results demonstrate pipeline engineering, not real-world logistics performance. Weather data by [Open-Meteo.com](https://open-meteo.com/), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
@@ -52,9 +52,9 @@ All layers are schemas in a single PostgreSQL database.
 |---|---|---|
 | V0 | Requirements, KPI definitions, architecture | Done |
 | V1 | Order database and generator; incremental ingestion to raw | Done |
-| V2 | Weather and driver-schedule ingestion; warehouse ERD | Schedules remaining |
-| V3 | Staging, initial warehouse, delivery metrics, SQL views | Done, except zone load |
-| V4 | Full dimensional model with SCD Type 2 drivers | Planned |
+| V2 | Weather and driver-schedule ingestion; warehouse ERD | Done |
+| V3 | Staging, initial warehouse, delivery metrics, SQL views | Done |
+| V4 | Full dimensional model with SCD Type 2 drivers | Next |
 | V5 | Airflow orchestration, retries, alerts | Planned |
 | V6 | Data quality framework and error table | Planned |
 | V7 | GPS micro-batch processing with PySpark | Planned |
@@ -67,11 +67,13 @@ All layers are schemas in a single PostgreSQL database.
 config/db.py                       Database connection, configured by .env
 config/parameters.py               KPI parameters
 scripts/check_connection.py        Checks the connection and schemas
-scripts/generate_source_data.py    Generates the simulated order database
+scripts/generate_source_data.py    Generates the order database and schedule files
+scripts/driver_schedules.py        Shift planning used by the generator
 ingestion/common.py                Upsert, batch id and logging shared by the loaders
 ingestion/load_orders.py           Loads new and changed orders into raw
 ingestion/load_weather.py          Loads hourly weather per zone into raw
 ingestion/load_reference.py        Loads zones and drivers into raw
+ingestion/load_schedules.py        Loads driver schedule files into raw
 transformation/build_warehouse.py  Rebuilds staging and warehouse from raw
 transformation/sql/                The transformations, run in order
 sql/00-05_*.sql                    Schemas, tables and views, run in order
@@ -101,13 +103,15 @@ docker run -d --name logistics-postgres --env-file .env -p 5432:5432 -v logistic
 Get-Content sql/0*.sql | docker exec -i logistics-postgres psql -U postgres -d logistics
 python scripts/check_connection.py
 
-# 5. Source data: 100,000 orders with known defects (add --no-defects for clean data)
+# 5. Source data: 100,000 orders and 90 schedule files (in data/schedules) with known
+#    defects; add --no-defects for clean data
 python scripts/generate_source_data.py --reset
 
 # 6. Load new and changed data into raw; safe to run repeatedly
 python ingestion/load_orders.py
 python ingestion/load_weather.py
 python ingestion/load_reference.py
+python ingestion/load_schedules.py
 
 # 7. Rebuild staging and the warehouse
 python transformation/build_warehouse.py
@@ -117,16 +121,17 @@ Get-Content sql/checks/source_constraints.sql | docker exec -i logistics-postgre
 Get-Content sql/checks/source_profiling.sql | docker exec -i logistics-postgres psql -U postgres -d logistics
 Get-Content sql/checks/raw_orders.sql | docker exec -i logistics-postgres psql -U postgres -d logistics
 Get-Content sql/checks/raw_weather.sql | docker exec -i logistics-postgres psql -U postgres -d logistics
+Get-Content sql/checks/schedules.sql | docker exec -i logistics-postgres psql -U postgres -d logistics
 Get-Content sql/checks/warehouse.sql | docker exec -i logistics-postgres psql -U postgres -d logistics
 
 # 9. Look at a KPI
 docker exec logistics-postgres psql -U postgres -d logistics -c "SELECT * FROM warehouse.v_weekly ORDER BY week_start"
 ```
 
-After regenerating the source data, empty the raw table before loading again. Otherwise the old watermark makes the pipeline skip the new data without an error:
+After regenerating the source data, empty the raw tables before loading again. Otherwise the old watermark makes the pipeline skip new orders without an error, and old schedule files stay in place:
 
 ```powershell
-docker exec logistics-postgres psql -U postgres -d logistics -c "TRUNCATE raw.orders"
+docker exec logistics-postgres psql -U postgres -d logistics -c "TRUNCATE raw.orders, raw.schedule_files, raw.driver_schedule"
 ```
 
 The table scripts use `CREATE TABLE IF NOT EXISTS`, so they do not change tables that already exist. After a schema change, drop and recreate them. This deletes all data:
@@ -143,4 +148,4 @@ Then repeat steps 4–8.
 - [V1 design](docs/v1-design.md): source and raw data model, ingestion design
 - [V3 design](docs/v3-design.md): star schema, KPI views, verification
 - [Injected defects](docs/injected_defects.md): the known errors in the generated data
-- Decisions: [001 Micro-batch over streaming](docs/decisions/001-micro-batch-vs-streaming.md) · [002 Source schema](docs/decisions/002-source-schema-design.md) · [003 Synthetic data](docs/decisions/003-synthetic-data-strategy.md) · [004 Raw layer](docs/decisions/004-raw-layer.md) · [005 Local environment](docs/decisions/005-local-environment.md) · [006 Weather ingestion](docs/decisions/006-weather-ingestion.md) · [007 Transformation](docs/decisions/007-transformation.md)
+- Decisions: [001 Micro-batch over streaming](docs/decisions/001-micro-batch-vs-streaming.md) · [002 Source schema](docs/decisions/002-source-schema-design.md) · [003 Synthetic data](docs/decisions/003-synthetic-data-strategy.md) · [004 Raw layer](docs/decisions/004-raw-layer.md) · [005 Local environment](docs/decisions/005-local-environment.md) · [006 Weather ingestion](docs/decisions/006-weather-ingestion.md) · [007 Transformation](docs/decisions/007-transformation.md) · [008 Schedule ingestion](docs/decisions/008-schedule-ingestion.md)
